@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
-import { Tag, ShieldCheck, CheckCircle2 } from "lucide-react";
+import { Tag, ShieldCheck, CheckCircle2, CreditCard, Banknote, Smartphone, Landmark, Wallet } from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { useStore } from "../../context/StoreContext";
 import { useAuth } from "../../context/AuthContext";
 import { formatINR } from "../../lib/format";
+import { loadRazorpayScript } from "../../lib/razorpay";
+import { getRazorpayPublicKey } from "../../lib/config";
 
 export default function CheckoutPage() {
   const navigate = useNavigate();
@@ -13,6 +15,7 @@ export default function CheckoutPage() {
     cartSubtotal,
     shippingSettings,
     gstSettings,
+    websiteSettings,
     appliedCoupon,
     setAppliedCoupon,
     clearCart,
@@ -24,6 +27,8 @@ export default function CheckoutPage() {
   const [couponInput, setCouponInput] = useState(appliedCoupon?.code || "");
   const [couponError, setCouponError] = useState("");
   const [shippingMethod, setShippingMethod] = useState("standard");
+  const [paymentChoice, setPaymentChoice] = useState("upi"); // "upi" | "card" | "netbanking" | "wallet" | "cod"
+  const [pendingOrder, setPendingOrder] = useState(null); // prevents duplicate orders on retry
 
   const [form, setForm] = useState({
     full_name: profile?.full_name || "",
@@ -143,34 +148,138 @@ export default function CheckoutPage() {
     e.preventDefault();
     setError("");
     setPlacing(true);
+    const cleanEmail = form.email.trim().toLowerCase();
+
     try {
-      const { data, error: rpcErr } = await supabase.rpc("place_customer_order", {
-        p_customer_email: form.email.trim().toLowerCase(),
-        p_customer_name: form.full_name.trim(),
-        p_customer_phone: form.phone.trim(),
-        p_shipping_address: {
-          full_name: form.full_name.trim(),
-          phone: form.phone.trim(),
-          line1: form.line1.trim(),
-          line2: form.line2.trim(),
-          city: form.city.trim(),
-          state: form.state.trim(),
-          pincode: form.pincode.trim(),
+      // Reuse existing unpaid order if customer is retrying payment
+      let orderData = pendingOrder;
+      if (!orderData) {
+        const { data, error: rpcErr } = await supabase.rpc("place_customer_order", {
+          p_customer_email: cleanEmail,
+          p_customer_name: form.full_name.trim(),
+          p_customer_phone: form.phone.trim(),
+          p_shipping_address: {
+            full_name: form.full_name.trim(),
+            phone: form.phone.trim(),
+            line1: form.line1.trim(),
+            line2: form.line2.trim(),
+            city: form.city.trim(),
+            state: form.state.trim(),
+            pincode: form.pincode.trim(),
+          },
+          p_items: cart.map((i) => ({ variant_id: i.variantId, quantity: i.quantity })),
+          p_coupon_code: appliedCoupon?.code || null,
+          p_shipping_method: shippingMethod,
+        });
+        if (rpcErr) throw rpcErr;
+        orderData = data;
+        setPendingOrder(data);
+      }
+
+      if (paymentChoice === "cod" && websiteSettings?.cod_enabled) {
+        clearCart();
+        navigate(`/order-confirmation/${encodeURIComponent(orderData.order_number)}`, {
+          state: { orderSummary: orderData, email: cleanEmail, paymentMethod: "cod" },
+        });
+        return;
+      }
+
+      // Razorpay online payment flow
+      const scriptLoaded = await loadRazorpayScript();
+      if (!scriptLoaded || !window.Razorpay) {
+        throw new Error("Unable to load Razorpay Checkout. Please check your connection and retry.");
+      }
+
+      const { data: rpData, error: rpErr } = await supabase.functions.invoke("create-razorpay-order", {
+        body: { order_id: orderData.id, customer_email: cleanEmail },
+      });
+      if (rpErr || rpData?.error) {
+        throw new Error(rpData?.error || rpErr?.message || "Failed to initialize Razorpay order.");
+      }
+
+      const publicKey = getRazorpayPublicKey(rpData.key_id || websiteSettings?.razorpay_key_id);
+      if (!publicKey) {
+        throw new Error("Razorpay Key ID is not configured.");
+      }
+
+      const rzp = new window.Razorpay({
+        key: publicKey,
+        amount: rpData.amount,
+        currency: rpData.currency || "INR",
+        name: websiteSettings?.store_name || "Mobiledesk",
+        description: `Order ${orderData.order_number}`,
+        order_id: rpData.razorpay_order_id,
+        prefill: {
+          name: form.full_name.trim(),
+          email: cleanEmail,
+          contact: form.phone.trim(),
+          method: paymentChoice !== "cod" ? paymentChoice : undefined,
         },
-        p_items: cart.map((i) => ({ variant_id: i.variantId, quantity: i.quantity })),
-        p_coupon_code: appliedCoupon?.code || null,
-        p_shipping_method: shippingMethod,
+        theme: { color: "#2864F0" },
+        handler: async (response) => {
+          try {
+            const { data: verData, error: verErr } = await supabase.functions.invoke(
+              "verify-razorpay-payment",
+              {
+                body: {
+                  order_id: orderData.id,
+                  razorpay_order_id: response.razorpay_order_id,
+                  razorpay_payment_id: response.razorpay_payment_id,
+                  razorpay_signature: response.razorpay_signature,
+                },
+              }
+            );
+            if (verErr || !verData?.verified) {
+              throw new Error(verData?.error || verErr?.message || "Payment verification failed.");
+            }
+            clearCart();
+            navigate(`/order-confirmation/${encodeURIComponent(orderData.order_number)}`, {
+              state: {
+                orderSummary: { ...orderData, payment_status: "successful" },
+                invoice: verData.invoice || null,
+                email: cleanEmail,
+                paymentVerified: true,
+              },
+            });
+          } catch (vErr) {
+            setError(vErr.message || "Payment verification failed. Contact support with your order number.");
+            setPlacing(false);
+          }
+        },
+        modal: {
+          ondismiss: async () => {
+            await supabase.functions.invoke("verify-razorpay-payment", {
+              body: {
+                action: "record_failure",
+                razorpay_order_id: rpData.razorpay_order_id,
+                error_reason: "Customer dismissed Razorpay modal",
+              },
+            });
+            setError(
+              `Payment was cancelled for order ${orderData.order_number}. Click Pay & Retry below without creating a duplicate order.`
+            );
+            setPlacing(false);
+          },
+        },
       });
 
-      if (rpcErr) throw rpcErr;
-
-      clearCart();
-      navigate(`/order-confirmation/${encodeURIComponent(data.order_number)}`, {
-        state: { orderSummary: data, email: form.email.trim().toLowerCase() },
+      rzp.on("payment.failed", async (resp) => {
+        await supabase.functions.invoke("verify-razorpay-payment", {
+          body: {
+            action: "record_failure",
+            razorpay_order_id: rpData.razorpay_order_id,
+            error_reason: resp?.error?.description || "Payment failed",
+          },
+        });
+        setError(
+          `${resp?.error?.description || "Payment failed."} Order ${orderData.order_number} is saved — you can retry payment now.`
+        );
+        setPlacing(false);
       });
+
+      rzp.open();
     } catch (err) {
       setError(err.message || "Unable to place order. Please verify stock and details.");
-    } finally {
       setPlacing(false);
     }
   };
@@ -356,8 +465,91 @@ export default function CheckoutPage() {
               </div>
             </div>
 
+            <div className="mt-4 space-y-2.5">
+              <p className="text-xs font-semibold uppercase tracking-wider text-text-muted">
+                Choose Payment Option
+              </p>
+
+              {[
+                {
+                  id: "upi",
+                  title: "UPI (GPay, PhonePe, Paytm, BHIM)",
+                  subtitle: "Instant zero-fee UPI payment via Razorpay",
+                  icon: Smartphone,
+                },
+                {
+                  id: "card",
+                  title: "Credit / Debit Card",
+                  subtitle: "Visa, Mastercard, RuPay, Maestro",
+                  icon: CreditCard,
+                },
+                {
+                  id: "netbanking",
+                  title: "Net Banking",
+                  subtitle: "HDFC, ICICI, SBI, Axis & 50+ Indian banks",
+                  icon: Landmark,
+                },
+                {
+                  id: "wallet",
+                  title: "Wallets",
+                  subtitle: "Paytm, Amazon Pay, Mobikwik, Freecharge",
+                  icon: Wallet,
+                },
+              ].map((opt) => {
+                const Icon = opt.icon;
+                const active = paymentChoice === opt.id;
+                return (
+                  <label
+                    key={opt.id}
+                    className={`flex min-h-[52px] cursor-pointer items-center gap-3 rounded-xl border p-3 text-xs transition-colors ${
+                      active
+                        ? "border-accent bg-accent-soft/40 text-text-primary"
+                        : "border-border bg-bg-elevated text-text-secondary hover:border-border-strong"
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="paymentChoice"
+                      checked={active}
+                      onChange={() => setPaymentChoice(opt.id)}
+                    />
+                    <Icon className={`h-4 w-4 shrink-0 ${active ? "text-accent" : "text-text-muted"}`} />
+                    <div>
+                      <p className="font-semibold text-text-primary">{opt.title}</p>
+                      <p className="text-[11px] text-text-muted">{opt.subtitle}</p>
+                    </div>
+                  </label>
+                );
+              })}
+
+              {websiteSettings?.cod_enabled && (
+                <label
+                  className={`flex min-h-[52px] cursor-pointer items-center gap-3 rounded-xl border p-3 text-xs transition-colors ${
+                    paymentChoice === "cod"
+                      ? "border-success bg-success/10 text-text-primary"
+                      : "border-border bg-bg-elevated text-text-secondary hover:border-border-strong"
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="paymentChoice"
+                    checked={paymentChoice === "cod"}
+                    onChange={() => setPaymentChoice("cod")}
+                  />
+                  <Banknote className="h-4 w-4 shrink-0 text-success" />
+                  <div>
+                    <p className="font-semibold text-text-primary">Cash on Delivery (COD)</p>
+                    <p className="text-[11px] text-text-muted">Pay in cash when your order arrives</p>
+                  </div>
+                </label>
+              )}
+            </div>
+
             <div className="mt-4 rounded-xl border border-border bg-bg-elevated p-3 text-xs text-text-secondary">
-              <ShieldCheck className="mb-1 inline h-4 w-4 text-accent" /> Online payment via Razorpay (UPI, Cards, Net Banking, Wallets) will be completed in Phase 3. Order is placed in <strong className="text-text-primary">Pending Payment</strong> state with server-verified pricing &amp; stock reservation.
+              <ShieldCheck className="mb-1 inline h-4 w-4 text-accent" />{" "}
+              {paymentChoice === "cod"
+                ? "Pay in cash upon delivery. Server-verified pricing & stock reservation."
+                : "256-bit encrypted Razorpay checkout. Order is marked Paid & GST Invoice generated only after server verification."}
             </div>
 
             <button
@@ -365,7 +557,13 @@ export default function CheckoutPage() {
               disabled={placing}
               className="mt-5 min-h-[48px] w-full rounded-full bg-accent px-6 text-sm font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
             >
-              {placing ? "Validating & Placing Order..." : `Place Order (${formatINR(previewTotal)})`}
+              {placing
+                ? "Processing..."
+                : pendingOrder
+                ? `Retry Payment (${formatINR(pendingOrder.total_amount ?? previewTotal)})`
+                : paymentChoice === "cod"
+                ? `Place COD Order (${formatINR(previewTotal)})`
+                : `Pay ${formatINR(previewTotal)} with Razorpay`}
             </button>
           </div>
         </div>

@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useState, useCallback, useMemo } from "react";
 import { supabase, isSupabaseConfigured } from "../lib/supabase";
 import { ROLE_DEFAULT_PERMISSIONS } from "../lib/permissions";
+import { getAppUrl } from "../lib/config";
 
 const AuthContext = createContext(null);
 
@@ -116,6 +117,7 @@ export function AuthProvider({ children }) {
       email,
       password,
       options: {
+        emailRedirectTo: `${getAppUrl()}/auth`,
         data: { full_name: fullName },
       },
     });
@@ -128,7 +130,7 @@ export function AuthProvider({ children }) {
     const { data, error } = await supabase.auth.signInWithOAuth({
       provider: "google",
       options: {
-        redirectTo: `${window.location.origin}${redirectPath}`,
+        redirectTo: `${getAppUrl()}${redirectPath}`,
       },
     });
     if (error) throw error;

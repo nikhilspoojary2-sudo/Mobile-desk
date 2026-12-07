@@ -1,12 +1,18 @@
+import { useState } from "react";
 import { useLocation, useParams, Link } from "react-router-dom";
-import { CheckCircle2, ArrowRight } from "lucide-react";
+import { CheckCircle2, ArrowRight, FileText } from "lucide-react";
 import { formatINR } from "../../lib/format";
+import GstInvoiceModal from "../../components/store/GstInvoiceModal";
 
 export default function OrderConfirmationPage() {
   const { orderNumber } = useParams();
   const { state } = useLocation();
   const summary = state?.orderSummary;
+  const invoice = state?.invoice || null;
   const email = state?.email || "";
+  const paymentVerified = Boolean(state?.paymentVerified || summary?.payment_status === "successful");
+  const isCod = state?.paymentMethod === "cod";
+  const [invoiceOpen, setInvoiceOpen] = useState(false);
 
   return (
     <div className="mx-auto max-w-xl px-4 py-16 text-center">
@@ -24,25 +30,57 @@ export default function OrderConfirmationPage() {
               <span>Subtotal</span>
               <span>{formatINR(summary.subtotal)}</span>
             </div>
-            <div className="flex justify-between text-text-secondary">
-              <span>Discount</span>
-              <span>-{formatINR(summary.discount_amount)}</span>
-            </div>
+            {Number(summary.discount_amount) > 0 && (
+              <div className="flex justify-between text-success">
+                <span>Discount</span>
+                <span>-{formatINR(summary.discount_amount)}</span>
+              </div>
+            )}
             <div className="flex justify-between text-text-secondary">
               <span>Shipping</span>
               <span>{formatINR(summary.shipping_charge)}</span>
             </div>
+            {Number(summary.cgst_amount) > 0 && (
+              <div className="flex justify-between text-xs text-text-muted">
+                <span>CGST + SGST (Intra-state)</span>
+                <span>
+                  {formatINR(summary.cgst_amount)} + {formatINR(summary.sgst_amount)}
+                </span>
+              </div>
+            )}
+            {Number(summary.igst_amount) > 0 && (
+              <div className="flex justify-between text-xs text-text-muted">
+                <span>IGST (Inter-state)</span>
+                <span>{formatINR(summary.igst_amount)}</span>
+              </div>
+            )}
             <div className="flex justify-between border-t border-border pt-2 font-bold text-text-primary">
-              <span>Total Payable</span>
+              <span>{paymentVerified ? "Total Paid" : "Total Payable"}</span>
               <span>{formatINR(summary.total_amount)}</span>
             </div>
             <p className="pt-1 text-xs text-text-muted">
-              Payment Status: Pending (Razorpay gateway integration scheduled for Phase 3).
+              Payment Status:{" "}
+              <strong className={paymentVerified ? "text-success" : "text-warning"}>
+                {paymentVerified
+                  ? "PAID (Verified via Razorpay)"
+                  : isCod
+                  ? "Cash on Delivery (Pay on Delivery)"
+                  : "Pending Verification"}
+              </strong>
             </p>
           </div>
         )}
 
         <div className="mt-8 flex flex-wrap justify-center gap-3">
+          {invoice && (
+            <button
+              type="button"
+              onClick={() => setInvoiceOpen(true)}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-full border border-accent/40 bg-accent-soft/40 px-6 text-sm font-semibold text-info hover:bg-accent-soft"
+            >
+              <FileText className="h-4 w-4" /> View GST Invoice
+            </button>
+          )}
           <Link
             to={`/track?order=${encodeURIComponent(orderNumber)}${email ? `&email=${encodeURIComponent(email)}` : ""}`}
             className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-accent px-6 text-sm font-semibold text-white hover:bg-accent-hover"
@@ -51,12 +89,19 @@ export default function OrderConfirmationPage() {
           </Link>
           <Link
             to="/shop"
-            className="inline-flex min-h-[44px] items-center rounded-full border border-border bg-bg-elevated px-6 text-sm font-semibold text-text-primary"
+            className="inline-flex min-h-[44px] items-center rounded-full border border-border bg-bg-elevated px-6 text-sm font-semibold text-text-primary hover:border-border-strong"
           >
             Continue Shopping
           </Link>
         </div>
       </div>
+
+      <GstInvoiceModal
+        open={invoiceOpen}
+        onClose={() => setInvoiceOpen(false)}
+        invoice={invoice}
+        orderNumber={orderNumber}
+      />
     </div>
   );
 }

@@ -26,6 +26,7 @@ import TaxonomyPage from "./pages/TaxonomyPage";
 import DealersPage from "./pages/DealersPage";
 import InventoryPage from "./pages/InventoryPage";
 import OrdersPage from "./pages/OrdersPage";
+import PaymentsPage from "./pages/PaymentsPage";
 import CustomersPage from "./pages/CustomersPage";
 import CouponsPage from "./pages/CouponsPage";
 import BannersPage from "./pages/BannersPage";
@@ -175,6 +176,14 @@ export default function App() {
                 }
               />
               <Route path="orders" element={<OrdersPage />} />
+              <Route
+                path="payments"
+                element={
+                  <ProtectedAdminRoute allowedRoles={["super_admin", "admin", "manager"]}>
+                    <PaymentsPage />
+                  </ProtectedAdminRoute>
+                }
+              />
               <Route path="customers" element={<CustomersPage />} />
               <Route
                 path="coupons"
