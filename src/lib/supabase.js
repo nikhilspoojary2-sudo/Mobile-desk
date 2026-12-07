@@ -69,3 +69,20 @@ export async function deleteStorageFile(bucket, publicUrl) {
   const { error } = await supabase.storage.from(bucket).remove([filePath]);
   if (error) throw error;
 }
+
+/**
+ * Extracts the real JSON error message from a Supabase Edge Function invocation error.
+ */
+export async function extractFunctionError(err, data, fallback = "Edge Function request failed.") {
+  if (data?.error) return data.error;
+  if (err?.context && typeof err.context.json === "function") {
+    try {
+      const body = await err.context.json();
+      if (body?.error) return body.error;
+      if (body?.message) return body.message;
+    } catch {
+      // ignore JSON parse errors
+    }
+  }
+  return err?.message || fallback;
+}

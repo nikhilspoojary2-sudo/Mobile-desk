@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { CreditCard, RotateCcw, Webhook } from "lucide-react";
-import { supabase } from "../lib/supabase";
+import { supabase, extractFunctionError } from "../lib/supabase";
 import { formatDate, formatINR } from "../lib/format";
 import { useAuth } from "../context/AuthContext";
 import { logActivity } from "../lib/audit";
@@ -79,7 +79,7 @@ export default function PaymentsPage() {
         },
       });
       if (error || data?.error) {
-        throw new Error(data?.error || error?.message || "Failed to process refund.");
+        throw new Error(await extractFunctionError(error, data, "Failed to process refund."));
       }
 
       await logActivity({

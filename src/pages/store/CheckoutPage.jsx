@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { Tag, ShieldCheck, CheckCircle2, CreditCard, Banknote, Smartphone, Landmark, Wallet } from "lucide-react";
-import { supabase } from "../../lib/supabase";
+import { supabase, extractFunctionError } from "../../lib/supabase";
 import { useStore } from "../../context/StoreContext";
 import { useAuth } from "../../context/AuthContext";
 import { formatINR } from "../../lib/format";
@@ -194,7 +194,7 @@ export default function CheckoutPage() {
         body: { order_id: orderData.id, customer_email: cleanEmail },
       });
       if (rpErr || rpData?.error) {
-        throw new Error(rpData?.error || rpErr?.message || "Failed to initialize Razorpay order.");
+        throw new Error(await extractFunctionError(rpErr, rpData, "Failed to initialize Razorpay order."));
       }
 
       const publicKey = getRazorpayPublicKey(rpData.key_id || websiteSettings?.razorpay_key_id);
@@ -230,7 +230,9 @@ export default function CheckoutPage() {
               }
             );
             if (verErr || !verData?.verified) {
-              throw new Error(verData?.error || verErr?.message || "Payment verification failed.");
+              throw new Error(
+                await extractFunctionError(verErr, verData, "Payment verification failed.")
+              );
             }
             clearCart();
             navigate(`/order-confirmation/${encodeURIComponent(orderData.order_number)}`, {
