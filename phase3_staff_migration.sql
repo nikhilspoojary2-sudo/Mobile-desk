@@ -58,7 +58,7 @@ CREATE OR REPLACE FUNCTION public.protect_profile_security_fields()
 RETURNS TRIGGER AS $$
 BEGIN
   IF (NEW.account_type IS DISTINCT FROM OLD.account_type OR NEW.is_active IS DISTINCT FROM OLD.is_active) THEN
-    IF NOT public.has_role(ARRAY['super_admin', 'admin']::staff_role_enum[]) THEN
+    IF auth.uid() IS NOT NULL AND NOT public.has_role(ARRAY['super_admin', 'admin']::staff_role_enum[]) THEN
       RAISE EXCEPTION 'Only administrators can modify account_type or active status.'
         USING ERRCODE = '42501';
     END IF;

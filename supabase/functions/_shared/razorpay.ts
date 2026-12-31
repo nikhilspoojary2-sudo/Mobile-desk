@@ -56,8 +56,8 @@ export async function verifyHmacSha256(payload: string, signature: string, secre
 }
 
 export async function razorpayRequest(path: string, method = "GET", body?: unknown) {
-  const keyId = Deno.env.get("RAZORPAY_KEY_ID") ?? "";
-  const keySecret = Deno.env.get("RAZORPAY_KEY_SECRET") ?? "";
+  const keyId = (Deno.env.get("RAZORPAY_KEY_ID") ?? "").trim();
+  const keySecret = (Deno.env.get("RAZORPAY_KEY_SECRET") ?? "").trim();
   if (!keyId || !keySecret) {
     throw new Error("Razorpay API credentials (RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET) are not configured.");
   }
